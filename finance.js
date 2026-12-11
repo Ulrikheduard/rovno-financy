@@ -1,5 +1,5 @@
 export const limit = 100_000_000_000_00;
-export const emptyState = () => ({ version: 1, revenues: {}, income: [], debts: [], payments: [], cash: [], opening: 0 });
+export const emptyState = () => ({ version: 1, revenues: {}, salaryExpected: {}, income: [], debts: [], payments: [], cash: [], opening: 0 });
 
 export function today() {
   const date = new Date();
@@ -36,6 +36,23 @@ export function incomeSummary(state, month) {
   const accrued = Math.round((revenue[0] + revenue[1]) / 50);
   const periodPaid = sum(state.income.filter(item => item.period === month), 'commission');
   return { revenue, salary, commission, accrued, periodPaid, outstanding: Math.max(0, accrued - periodPaid), total: salary + commission };
+}
+
+export function suggestedSalaryPeriod(date) {
+  const month = date.slice(0, 7);
+  const previous = monthOffset(month, -1);
+  return Number(date.slice(8)) < 20 && validMonth(previous) ? previous : month;
+}
+
+export function salaryPeriod(payment) {
+  return payment.period ?? (payment.date.endsWith('-05') ? suggestedSalaryPeriod(payment.date) : payment.date.slice(0, 7));
+}
+
+export function salarySummary(state, month) {
+  const payments = state.income.filter(item => item.type === 'salary' && salaryPeriod(item) === month);
+  const expected = state.salaryExpected?.[month] ?? null;
+  const paid = payments.reduce((total, item) => total + item.amount, 0);
+  return { payments, expected, paid, remaining: expected === null ? null : Math.max(0, expected - paid) };
 }
 
 export function debtSummary(debt, payments, asOf = today()) {
@@ -112,12 +129,14 @@ function validate(state) {
   const rows = (items, check) => Array.isArray(items) && items.every(item => item && id(item.id) && check(item)) &&
     new Set(items.map(item => item.id)).size === items.length;
   const transaction = item => validDate(item.date) && amount(item.amount, 1) && text(item.note, 180);
-  if (!(state?.version === 1 && amount(state.opening) && state.revenues && typeof state.revenues === 'object' &&
-    !Array.isArray(state.revenues) &&
-    Object.entries(state.revenues).every(([month, pair]) => validMonth(month) && Array.isArray(pair) &&
-      pair.length === 2 && pair.every(value => amount(value))) &&
-    rows(state.income, item => transaction(item) && (item.type === 'salary' ||
-      (item.type === 'commission' && validMonth(item.period)))) &&
+  const monthly = (values, check) => values && typeof values === 'object' && !Array.isArray(values) &&
+    Object.entries(values).every(([month, value]) => validMonth(month) && check(value));
+  if (!(state?.version === 1 && amount(state.opening) &&
+    monthly(state.revenues, pair => Array.isArray(pair) && pair.length === 2 && pair.every(value => amount(value))) &&
+    (state.salaryExpected === undefined || monthly(state.salaryExpected, value => amount(value))) &&
+    rows(state.income, item => transaction(item) &&
+      ((item.type === 'salary' && (item.period === undefined || validMonth(item.period))) ||
+        (item.type === 'commission' && validMonth(item.period)))) &&
     rows(state.debts, debt => text(debt.name, 60) && debt.name.trim() && validDate(debt.first) &&
       amount(debt.principal, 1) && amount(debt.installment, 1) && debt.installment <= debt.principal) &&
     rows(state.payments, item => transaction(item) && state.debts.some(debt => debt.id === item.debtId)) &&

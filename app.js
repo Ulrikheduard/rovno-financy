@@ -1,6 +1,7 @@
 import {
   openDatabase, readState, changeState, today, monthOffset, monthEnd, moneyInput,
-  incomeSummary, debtSummary, cashBalance, validMonth, encryptBackup, decryptBackup
+  incomeSummary, salarySummary, salaryPeriod, suggestedSalaryPeriod,
+  debtSummary, cashBalance, validMonth, encryptBackup, decryptBackup
 } from './finance.js';
 
 const paths = {
@@ -126,10 +127,11 @@ function transactionList(entries, emptyDescription) {
   const items = entries.slice().reverse().sort((first, second) => second.date.localeCompare(first.date));
   return `<div class="rows">${items.map(row => {
     const [label, glyph, theme] = transactions[row.type];
+    const period = row.type === 'salary' ? salaryPeriod(row) : row.period;
     const secondary = [
-      formatDate(row.date),
+      formatDate(row.date, period && period.slice(0, 4) !== row.date.slice(0, 4) ? longDate : shortDate),
       row.type === 'payment' ? state.debts.find(debt => debt.id === row.debtId)?.name : '',
-      row.type === 'commission' ? formatMonth(row.period) : '',
+      period ? `За ${formatMonth(period).toLowerCase()}` : '',
       row.note
     ].filter(Boolean).map(escape).join(' · ');
     return `<button class="transaction" type="button" data-action="${row.type}" data-id="${row.id}">
@@ -156,7 +158,7 @@ function overview() {
   const recent = [...state.income, ...state.cash, ...state.payments.map(row => ({ ...row, type: 'payment' }))]
     .reverse().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5).reverse();
   return `
-    ${hero('Получено от работы за месяц', income.total, [['Фиксированная зарплата', income.salary], ['Выплаты процентов', income.commission]], 'income')}
+    ${hero('Поступило от работы по датам выплат', income.total, [['Фиксированная зарплата', income.salary], ['Выплаты процентов', income.commission]], 'income')}
     <div class="tiles">
       ${tile('Проценты к выплате', income.outstanding, 'По выручке выбранного месяца', 'income', 'mint', 'income')}
       ${tile('Просрочено по долгам', overdue, 'На сегодня', 'debts', 'peach', 'debts')}
@@ -170,9 +172,21 @@ function overview() {
 
 function incomePage() {
   const summary = incomeSummary(state, selectedMonth);
-  const list = state.income.filter(row => row.date.startsWith(selectedMonth));
+  const salary = salarySummary(state, selectedMonth);
+  const commissions = state.income.filter(row => row.type === 'commission' && row.date.startsWith(selectedMonth));
   return `
-    ${hero('Получено от работы за месяц', summary.total, [['Фиксированная зарплата', summary.salary], ['Выплаты процентов', summary.commission]], 'income')}
+    ${hero('Получено за выбранный месяц', salary.paid + summary.periodPaid, [['Фиксированная зарплата', salary.paid], ['Выплаты процентов', summary.periodPaid]], 'income')}
+    ${panel('Фиксированная зарплата', `<dl class="stats">
+      <div><dt>Ожидается</dt><dd>${salary.expected === null ? 'Не задано' : pretty(salary.expected)}</dd></div>
+      <div><dt>Уже выплачено</dt><dd>${pretty(salary.paid)}</dd></div>
+      <div><dt>Осталось получить</dt><dd class="${salary.remaining > 0 ? 'warning' : ''}">${salary.remaining === null ? '—' : pretty(salary.remaining)}</dd></div>
+    </dl>
+    <div class="salary-actions">
+      <p class="form-hint">Обычно аванс приходит 20-го, расчёт — 5-го следующего месяца.</p>
+      ${button('Записать выплату', 'salary-for-month', { glyph: 'plus' })}
+    </div>
+    ${transactionList(salary.payments, 'Сюда попадут выплаты за выбранный месяц.')}`,
+    button(salary.expected === null ? 'Задать сумму' : 'Изменить сумму', 'salary-expected', { glyph: 'edit' }))}
     ${panel('Выручка маркетплейсов', `<dl class="stats">
       <div><dt>Маркетплейс 1</dt><dd>${pretty(summary.revenue[0])}</dd></div>
       <div><dt>Маркетплейс 2</dt><dd>${pretty(summary.revenue[1])}</dd></div>
@@ -180,7 +194,7 @@ function incomePage() {
       <div><dt>Выплачено за этот месяц</dt><dd>${pretty(summary.periodPaid)}</dd></div>
       <div><dt>К выплате</dt><dd class="positive">${pretty(summary.outstanding)}</dd></div>
     </dl>`, button('Ввести выручку', 'revenue', { glyph: 'edit' }))}
-    ${panel('Поступления за месяц', transactionList(list, 'Добавьте зарплату или выплату процентов.'))}`;
+    ${panel('Поступления процентов по датам выплат', transactionList(commissions, 'Добавьте выплату процентов.'))}`;
 }
 
 function debtsPage() {
@@ -249,6 +263,8 @@ const defaultDate = () => {
 const field = (label, input) => `<label class="field"><span>${label}</span>${input}</label>`;
 const amountField = (label, name = 'amount', value) => field(label, `<input name="${name}" inputmode="decimal" placeholder="0,00" value="${fieldAmount(value)}" maxlength="24" required>`);
 const dateField = (label, value, future = false) => field(label, `<input name="date" type="date" value="${value}" min="2000-01-01" max="${future ? '2099-12-31' : today()}" required>`);
+const periodField = period => field('За какой месяц',
+  `<input type="month" name="period" value="${period}" required min="2000-01" max="2099-12">`);
 const noteField = value => field('Комментарий (необязательно)', `<input name="note" maxlength="180" value="${escape(value ?? '')}" placeholder="Детали операции">`);
 
 function showDialog(title, body) {
@@ -258,6 +274,8 @@ function showDialog(title, body) {
 }
 
 function showForm(type, id, debtId) {
+  const fromSalaryMonth = type === 'salary-for-month';
+  if (fromSalaryMonth) type = 'salary';
   const collection = { salary: 'income', commission: 'income', in: 'cash', out: 'cash', payment: 'payments', debt: 'debts' }[type];
   const row = id ? state[collection].find(item => item.id === id) : null;
   if (id && !row) return notice('Эта запись уже удалена.');
@@ -270,10 +288,16 @@ function showForm(type, id, debtId) {
     return;
   }
   const options = debtOptions.map(debt => `<option value="${debt.id}" ${debt.id === (row?.debtId ?? debtId) ? 'selected' : ''}>${escape(debt.name)}</option>`).join('');
+  const salaryDate = row?.date ?? today();
+  const salaryMonth = type === 'salary' && row ? salaryPeriod(row)
+    : fromSalaryMonth ? selectedMonth : suggestedSalaryPeriod(salaryDate);
   const forms = {
-    salary: ['Зарплата', transactionFields(defaultDate()) + noteField(row?.note)],
-    commission: ['Выплата процентов', transactionFields(defaultDate()) + field('За какой месяц',
-      `<input type="month" name="period" value="${row?.period ?? selectedMonth}" required min="2000-01" max="2099-12">`) + noteField(row?.note)],
+    salary: ['Выплата зарплаты', amountField('Сумма выплаты', 'amount', row?.amount) +
+      dateField('Фактическая дата выплаты', salaryDate) + periodField(salaryMonth) + noteField(row?.note)],
+    'salary-expected': ['Ожидаемая зарплата', `<p class="form-hint">${formatMonth(selectedMonth)}. Укажите общую сумму за месяц, включая аванс.</p>` +
+      field('Сумма за месяц', `<input name="amount" inputmode="decimal" placeholder="0,00" value="${fieldAmount(state.salaryExpected?.[selectedMonth])}" maxlength="24">`) +
+      '<p class="form-hint">Чтобы убрать ожидаемую сумму, оставьте поле пустым.</p>'],
+    commission: ['Выплата процентов', transactionFields(defaultDate()) + periodField(row?.period ?? selectedMonth) + noteField(row?.note)],
     revenue: ['Выручка за месяц', `<p class="form-hint">${formatMonth(selectedMonth)}. Проценты начисляются по ставке 2%.</p>` +
       amountField('Маркетплейс 1', 'first', state.revenues[selectedMonth]?.[0] ?? 0) +
       amountField('Маркетплейс 2', 'second', state.revenues[selectedMonth]?.[1] ?? 0)],
@@ -296,7 +320,7 @@ function showForm(type, id, debtId) {
   };
   if (!Object.hasOwn(forms, type)) return;
   const [title, fields] = forms[type];
-  activeForm = { type, id, collection, month: selectedMonth };
+  activeForm = { type, id, collection, month: selectedMonth, suggestPeriod: type === 'salary' && !row && !fromSalaryMonth };
   const submitLabel = { export: 'Скачать', import: 'Восстановить' }[type] ?? 'Сохранить';
   showDialog(title, `<form id="editor">${fields}<p class="form-error" role="alert"></p>
     <div class="form-actions">${row ? button('Удалить', 'delete', { style: 'danger' }) : ''}
@@ -332,6 +356,13 @@ function positiveAmount(data, name) {
 
 function updateRecord(current, form, data) {
   const { type, id, collection, month } = form;
+  if (type === 'salary-expected') {
+    const amount = data.get('amount').trim();
+    const expected = current.salaryExpected ??= {};
+    if (amount) expected[month] = moneyInput(amount);
+    else delete expected[month];
+    return current;
+  }
   if (type === 'revenue') {
     current.revenues[month] = [moneyInput(data.get('first')), moneyInput(data.get('second'))];
     return current;
@@ -365,7 +396,7 @@ function updateRecord(current, form, data) {
       row.debtId = debt.id;
     } else {
       row.type = type;
-      if (type === 'commission') {
+      if (type === 'salary' || type === 'commission') {
         row.period = data.get('period');
         if (!validMonth(row.period)) throw new Error('Укажите месяц в формате ГГГГ-ММ.');
       }
@@ -466,6 +497,13 @@ document.addEventListener('click', event => {
 
 dialog.addEventListener('cancel', event => {
   if (saving) event.preventDefault();
+});
+dialog.addEventListener('change', ({ target }) => {
+  if (!activeForm?.suggestPeriod) return;
+  if (target.name === 'period') activeForm.suggestPeriod = false;
+  if (target.name === 'date' && target.value) {
+    target.form.elements.period.value = suggestedSalaryPeriod(target.value);
+  }
 });
 dialog.addEventListener('submit', event => {
   event.preventDefault();
