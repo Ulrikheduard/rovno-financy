@@ -274,8 +274,8 @@ function showDialog(title, body) {
 }
 
 function showForm(type, id, debtId) {
-  const fromSalaryMonth = type === 'salary-for-month';
-  if (fromSalaryMonth) type = 'salary';
+  const fromSalaryMonth = type === 'salary-for-month' && selectedMonth !== today().slice(0, 7);
+  if (type === 'salary-for-month') type = 'salary';
   const collection = { salary: 'income', commission: 'income', in: 'cash', out: 'cash', payment: 'payments', debt: 'debts' }[type];
   const row = id ? state[collection].find(item => item.id === id) : null;
   if (id && !row) return notice('Эта запись уже удалена.');

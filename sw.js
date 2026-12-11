@@ -1,4 +1,4 @@
-const CACHE = 'rovno-shell-v3';
+const CACHE = 'rovno-shell-v4';
 const shellFiles = [
   './', './index.html', './style.css', './app.js', './finance.js',
   './manifest.webmanifest', './icon-192.png', './icon-512.png', './InterVariable.woff2'
